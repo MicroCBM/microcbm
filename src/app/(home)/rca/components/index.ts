@@ -6,5 +6,6 @@ export { RcaWorkflowTabs } from "./RcaWorkflowTabs";
 export { RcaTabEvidence } from "./RcaTabEvidence";
 export { RcaTabProblemStatement } from "./RcaTabProblemStatement";
 export { RcaTabAnalysis } from "./RcaTabAnalysis";
+export { RcaTabFiveWhys } from "./RcaTabFiveWhys";
 export { RcaTabSolutions } from "./RcaTabSolutions";
 export { RcaTabFinalReport } from "./RcaTabFinalReport";

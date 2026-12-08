@@ -8,6 +8,7 @@ import type {
   RcaProblemStatement,
   RcaFishboneEntry,
   RcaFishboneCategory,
+  Rca5WhysEntry,
 } from "@/types";
 import type { RcaApiListItem } from "@/app/actions/rcas";
 
@@ -59,40 +60,48 @@ export function deleteRca(id: string): void {
   saveRcaList(getRcaList().filter((r) => r.id !== id));
 }
 
-/** 5 Whys template: Problem Statement → 1st Why? → 2nd Why? → Root Cause by default; user can add more Why's */
+const FIVE_WHYS_LOCAL_PREFIX = "fw-";
+
+/** Default 5 Whys form rows: 1st, 2nd, 3rd Why. */
+export function getDefaultFiveWhysEntries(): Rca5WhysEntry[] {
+  return [1, 2, 3].map((level) => ({
+    id: `${FIVE_WHYS_LOCAL_PREFIX}${level}`,
+    level,
+    statement: "",
+    evidenceReference: "",
+  }));
+}
+
+/** API five-whys analysis entry (from GET rcas/:id analysis_entries when method is FiveWhys). */
+type FiveWhysAnalysisEntry = {
+  id?: string;
+  level?: string | number;
+  statement?: string | string[];
+  evidence_reference?: string;
+};
+
+/** Map API analysis_entries to 5 Whys form rows. */
+function mapAnalysisEntriesToFiveWhys(entries: unknown[]): Rca5WhysEntry[] {
+  return (entries as FiveWhysAnalysisEntry[])
+    .map((e, i) => {
+      const rawStatement = e.statement;
+      const statement = Array.isArray(rawStatement)
+        ? String(rawStatement[0] ?? "")
+        : String(rawStatement ?? "");
+      const levelNum = typeof e.level === "number" ? e.level : parseInt(String(e.level ?? i + 1), 10);
+      return {
+        id: e.id ?? `${FIVE_WHYS_LOCAL_PREFIX}${Date.now()}-${i}`,
+        level: Number.isFinite(levelNum) && levelNum > 0 ? levelNum : i + 1,
+        statement,
+        evidenceReference: e.evidence_reference ?? "",
+      };
+    })
+    .sort((a, b) => a.level - b.level);
+}
+
+/** Kept for RcaRecord.nodes/edges; 5 Whys UI uses rca5WhysEntries, not the diagram. */
 function defaultNodesAndEdges5Whys(): { nodes: RcaChartNode[]; edges: RcaChartEdge[] } {
-  const indentStep = 48;
-  const yStep = 100;
-  const nodes: RcaChartNode[] = [
-    {
-      id: "focal",
-      type: "cause",
-      position: { x: 60, y: 40 },
-      data: {
-        label: "Problem Statement",
-        type: "problem",
-        color: "#fef3c7",
-      },
-    },
-    { id: "why-1", type: "cause", position: { x: 60 + indentStep, y: 40 + yStep }, data: { label: "", type: "why", color: "#e0f2fe" } },
-    { id: "why-2", type: "cause", position: { x: 60 + indentStep * 2, y: 40 + yStep * 2 }, data: { label: "", type: "why", color: "#e0f2fe" } },
-    {
-      id: "root-cause",
-      type: "cause",
-      position: { x: 60 + indentStep * 3, y: 40 + yStep * 3 },
-      data: {
-        label: "Root Cause",
-        type: "cause",
-        color: "#d1fae5",
-      },
-    },
-  ];
-  const edges: RcaChartEdge[] = [
-    { id: "e-focal-why1", source: "focal", target: "why-1" },
-    { id: "e-why1-why2", source: "why-1", target: "why-2" },
-    { id: "e-why2-root", source: "why-2", target: "root-cause" },
-  ];
-  return { nodes, edges };
+  return { nodes: [], edges: [] };
 }
 
 function defaultNodesSologic(): RcaChartNode[] {
@@ -206,6 +215,34 @@ function mapAnalysisEntriesToFishbone(entries: unknown[]): RcaFishboneEntry[] {
     causeDescription: (e.cause as string) ?? "",
     evidence: (e.evidence as string) ?? "",
   }));
+}
+
+/** Prefer saved 5 Whys rows; fall back to chart why-nodes, then three empty rows. */
+export function getFiveWhysEntriesForRecord(record: Pick<RcaRecord, "rca5WhysEntries" | "nodes">): Rca5WhysEntry[] {
+  if (record.rca5WhysEntries && record.rca5WhysEntries.length > 0) {
+    return record.rca5WhysEntries;
+  }
+  const whyNodes = (record.nodes ?? [])
+    .filter((n) => n.data?.type === "why" || /^why-\d+$/.test(n.id))
+    .sort((a, b) => {
+      const levelA = parseInt((a.id.match(/why-(\d+)/) ?? [])[1] ?? "0", 10);
+      const levelB = parseInt((b.id.match(/why-(\d+)/) ?? [])[1] ?? "0", 10);
+      return levelA - levelB;
+    });
+  if (whyNodes.length === 0) return getDefaultFiveWhysEntries();
+  return whyNodes.map((n, i) => {
+    const levelMatch = n.id.match(/why-(\d+)/);
+    const level = levelMatch ? parseInt(levelMatch[1], 10) : i + 1;
+    const data = n.data;
+    const label = (data?.label ?? "").trim();
+    const isPlaceholder = !label || label === "Why?" || /^\d+(st|nd|rd|th) Why\?$/.test(label);
+    return {
+      id: data?.fiveWhysEntryId ?? `${FIVE_WHYS_LOCAL_PREFIX}${level}`,
+      level: Number.isFinite(level) && level > 0 ? level : i + 1,
+      statement: isPlaceholder ? "" : label,
+      evidenceReference: data?.evidenceReference ?? "",
+    };
+  });
 }
 
 export function getDefaultNodesForTemplate(template: RcaTemplateType | undefined): RcaChartNode[] {
@@ -324,6 +361,15 @@ export function mapApiRcaToRecord(api: RcaApiListItem): RcaRecord {
   const fishboneEntries = isFishBone
     ? mapAnalysisEntriesToFishbone(api.analysis_entries as unknown[])
     : undefined;
+  const isFiveWhys =
+    api.method === "FiveWhys" &&
+    Array.isArray(api.analysis_entries) &&
+    api.analysis_entries.length > 0;
+  const rca5WhysEntries = isFiveWhys
+    ? mapAnalysisEntriesToFiveWhys(api.analysis_entries as unknown[])
+    : template === "5whys"
+      ? getDefaultFiveWhysEntries()
+      : undefined;
   const leader = api.rca_leader;
   const leaderName =
     leader && (leader.first_name || leader.last_name || leader.email)
@@ -431,6 +477,7 @@ export function mapApiRcaToRecord(api: RcaApiListItem): RcaRecord {
         })
       : undefined,
     fishboneEntries,
+    rca5WhysEntries,
   };
 }
 
@@ -507,6 +554,7 @@ export function createRcaRecordFromForm(data: CreateRcaFormData): RcaRecord {
     owner: data.owner,
     facilitator: data.facilitator,
     assetTag: data.assetTag,
+    rca5WhysEntries: data.template === "5whys" ? getDefaultFiveWhysEntries() : undefined,
   };
 }
 
